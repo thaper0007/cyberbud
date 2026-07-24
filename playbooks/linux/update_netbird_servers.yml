@@ -4,12 +4,12 @@
   become: yes
   tasks:
     - name: Pull latest Netbird images
-      shell: docker-compose pull
+      shell: docker compose pull
       args:
         chdir: /home/parteek
 
     - name: Recreate containers with latest images (no down)
-      shell: docker-compose up -d --remove-orphans
+      shell: docker compose up -d --remove-orphans
       args:
         chdir: /home/parteek
 
