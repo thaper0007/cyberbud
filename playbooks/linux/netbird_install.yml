@@ -1,0 +1,49 @@
+---
+- name: Install and connect Netbird on new hosts
+  hosts: "{{ target_hosts | default('new_peers') }}"
+  become: yes
+  ignore_unreachable: true
+  vars:
+    netbird_management_url: "https://skynest.cyberbud.ca"
+    netbird_setup_key: "{{ lookup('env', 'NETBIRD_SETUP_KEY') }}"
+
+  tasks:
+    - name: Check if Netbird is already installed
+      ansible.builtin.command: netbird version
+      register: netbird_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Install Netbird
+      ansible.builtin.shell: |
+        curl -fsSL https://pkgs.netbird.io/install.sh | sh
+      when: netbird_installed.rc != 0
+
+    - name: Check if already connected to management server
+      ansible.builtin.command: netbird status
+      register: netbird_status
+      changed_when: false
+      failed_when: false
+
+    - name: Connect to Netbird management server
+      ansible.builtin.command: >
+        netbird up
+        --management-url {{ netbird_management_url }}
+        --setup-key {{ netbird_setup_key }}
+      when:
+        - netbird_installed.rc != 0 or netbird_management_url not in netbird_status.stdout
+
+    - name: Enable Netbird service
+      ansible.builtin.systemd:
+        name: netbird
+        enabled: yes
+        state: started
+
+    - name: Verify connection
+      ansible.builtin.command: netbird status
+      register: final_status
+      changed_when: false
+
+    - name: Show connection status
+      ansible.builtin.debug:
+        msg: "{{ final_status.stdout }}"
