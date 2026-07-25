@@ -5,7 +5,7 @@
   ignore_unreachable: true
   vars:
     netbird_management_url: "https://skynest.cyberbud.ca"
-    netbird_setup_key: "{{ lookup('env', 'NETBIRD_SETUP_KEY') }}"
+    netbird_setup_key: "{{ NETBIRD_SETUP_KEY }}"
 
   tasks:
     - name: Check if Netbird is already installed
