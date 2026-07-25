@@ -2,6 +2,7 @@
 - name: Update Linux hosts
   hosts: "{{ target_hosts | default('linux_servers') }}"
   become: yes
+  ignore_unreachable: true
   environment:
     DEBIAN_FRONTEND: noninteractive
   tasks:
