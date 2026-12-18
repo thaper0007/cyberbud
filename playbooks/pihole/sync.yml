@@ -121,17 +121,16 @@
 
     - name: Add blocklists that are missing on the secondary
       ansible.builtin.uri:
-        url: "{{ pihole_secondary }}/api/lists"
+        url: "{{ pihole_secondary }}/api/lists?type={{ item.type | default('block', true) }}"
         method: POST
         headers:
           sid: "{{ auth_s.json.session.sid }}"
         body_format: json
         body:
           address: "{{ item.address }}"
-          type: "{{ item.type | default('block') }}"
-          comment: "{{ item.comment | default('') }}"
-          enabled: "{{ item.enabled | default(true) }}"
-          groups: "{{ item.groups | default([0]) }}"
+          comment: "{{ item.comment | default('', true) }}"
+          enabled: "{{ item.enabled | default(true, true) }}"
+          groups: "{{ item.groups | default([0], true) }}"
         status_code: [200, 201]
       loop: "{{ lists_p }}"
       loop_control:
