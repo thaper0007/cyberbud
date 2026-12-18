@@ -1,0 +1,164 @@
+---
+# Sync Pi-hole v6 settings from the primary to the secondary.
+#
+# Runs on localhost and talks to both instances purely over the Pi-hole v6
+# REST API (no SSH to either Pi-hole - the primary is a Docker container on
+# the Synology with port 22 closed).
+#
+# Credentials come from the Semaphore environment "pihole-sync":
+#   PIHOLE_PRIMARY_PW   - API/app password of 192.168.2.252
+#   PIHOLE_SECONDARY_PW - API/app password of 192.168.2.253
+#
+# Run with the argument --check for a read-only drift report.
+#
+# What is synced (primary -> secondary):
+#   dns.hosts        local DNS records ("<ip> <name>")
+#   dns.cnameRecords local CNAMEs ("<name>,<target>")
+#   blocklists       adlist URLs not yet present on the secondary
+#
+# What is deliberately NOT synced: dns.upstreams, webserver.* and the API
+# passwords, which are per-instance.
+
+- name: Sync Pi-hole v6 (primary -> secondary)
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    pihole_primary: "http://192.168.2.252"
+    pihole_secondary: "http://192.168.2.253"
+    pihole_primary_pw: "{{ lookup('env', 'PIHOLE_PRIMARY_PW') }}"
+    pihole_secondary_pw: "{{ lookup('env', 'PIHOLE_SECONDARY_PW') }}"
+
+  tasks:
+    - name: Fail early if credentials are missing
+      ansible.builtin.fail:
+        msg: "Set PIHOLE_PRIMARY_PW and PIHOLE_SECONDARY_PW in the Semaphore environment"
+      when: not pihole_primary_pw or not pihole_secondary_pw
+
+    # ---------------- auth ----------------
+    - name: Authenticate to the primary
+      ansible.builtin.uri:
+        url: "{{ pihole_primary }}/api/auth"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ pihole_primary_pw }}"
+        status_code: 200
+      register: auth_p
+      check_mode: false
+      no_log: true
+
+    - name: Authenticate to the secondary
+      ansible.builtin.uri:
+        url: "{{ pihole_secondary }}/api/auth"
+        method: POST
+        body_format: json
+        body:
+          password: "{{ pihole_secondary_pw }}"
+        status_code: 200
+      register: auth_s
+      check_mode: false
+      no_log: true
+
+    # ---------------- local DNS records + CNAMEs ----------------
+    - name: Read DNS configuration from both instances
+      ansible.builtin.uri:
+        url: "{{ item.url }}/api/config"
+        headers:
+          sid: "{{ item.sid }}"
+      register: cfg
+      check_mode: false
+      loop:
+        - { url: "{{ pihole_primary }}",   sid: "{{ auth_p.json.session.sid }}", which: primary }
+        - { url: "{{ pihole_secondary }}", sid: "{{ auth_s.json.session.sid }}", which: secondary }
+
+    - name: Collect the dns sections
+      ansible.builtin.set_fact:
+        dns_p: "{{ (cfg.results | selectattr('item.which', 'equalto', 'primary')   | first).json.config.dns }}"
+        dns_s: "{{ (cfg.results | selectattr('item.which', 'equalto', 'secondary') | first).json.config.dns }}"
+
+    - name: Show drift (present on primary, missing on secondary)
+      ansible.builtin.debug:
+        msg:
+          hosts_missing: "{{ dns_p.hosts        | default([]) | difference(dns_s.hosts        | default([])) }}"
+          cnames_missing: "{{ dns_p.cnameRecords | default([]) | difference(dns_s.cnameRecords | default([])) }}"
+
+    - name: Push local DNS records and CNAMEs to the secondary
+      ansible.builtin.uri:
+        url: "{{ pihole_secondary }}/api/config"
+        method: PATCH
+        headers:
+          sid: "{{ auth_s.json.session.sid }}"
+        body_format: json
+        body:
+          config:
+            dns:
+              hosts: "{{ dns_p.hosts | default([]) }}"
+              cnameRecords: "{{ dns_p.cnameRecords | default([]) }}"
+        status_code: 200
+      when:
+        - not ansible_check_mode
+        - (dns_p.hosts | default([]) | sort) != (dns_s.hosts | default([]) | sort) or
+          (dns_p.cnameRecords | default([]) | sort) != (dns_s.cnameRecords | default([]) | sort)
+
+    # ---------------- blocklists ----------------
+    - name: Read blocklists from both instances
+      ansible.builtin.uri:
+        url: "{{ item.url }}/api/lists"
+        headers:
+          sid: "{{ item.sid }}"
+      register: lists
+      check_mode: false
+      loop:
+        - { url: "{{ pihole_primary }}",   sid: "{{ auth_p.json.session.sid }}", which: primary }
+        - { url: "{{ pihole_secondary }}", sid: "{{ auth_s.json.session.sid }}", which: secondary }
+
+    - name: Collect the list addresses
+      ansible.builtin.set_fact:
+        lists_p: "{{ (lists.results | selectattr('item.which', 'equalto', 'primary')   | first).json.lists | default([]) }}"
+        lists_s: "{{ (lists.results | selectattr('item.which', 'equalto', 'secondary') | first).json.lists | default([]) }}"
+
+    - name: Add blocklists that are missing on the secondary
+      ansible.builtin.uri:
+        url: "{{ pihole_secondary }}/api/lists"
+        method: POST
+        headers:
+          sid: "{{ auth_s.json.session.sid }}"
+        body_format: json
+        body:
+          address: "{{ item.address }}"
+          type: "{{ item.type | default('block') }}"
+          comment: "{{ item.comment | default('') }}"
+          enabled: "{{ item.enabled | default(true) }}"
+          groups: "{{ item.groups | default([0]) }}"
+        status_code: [200, 201]
+      loop: "{{ lists_p }}"
+      loop_control:
+        label: "{{ item.address }}"
+      register: added
+      when:
+        - not ansible_check_mode
+        - item.address not in (lists_s | map(attribute='address') | list)
+
+    - name: Rebuild gravity on the secondary when lists were added
+      ansible.builtin.uri:
+        url: "{{ pihole_secondary }}/api/action/gravity"
+        method: POST
+        headers:
+          sid: "{{ auth_s.json.session.sid }}"
+        status_code: [200, 202]
+      when:
+        - not ansible_check_mode
+        - added is changed
+
+    - name: Restart DNS on the secondary when lists were added
+      ansible.builtin.uri:
+        url: "{{ pihole_secondary }}/api/action/restartdns"
+        method: POST
+        headers:
+          sid: "{{ auth_s.json.session.sid }}"
+        status_code: [200, 202]
+      when:
+        - not ansible_check_mode
+        - added is changed
