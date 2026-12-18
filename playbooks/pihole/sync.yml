@@ -119,6 +119,14 @@
         lists_p: "{{ (lists.results | selectattr('item.which', 'equalto', 'primary')   | first).json.lists | default([]) }}"
         lists_s: "{{ (lists.results | selectattr('item.which', 'equalto', 'secondary') | first).json.lists | default([]) }}"
 
+    - name: Work out which blocklists are missing on the secondary
+      ansible.builtin.set_fact:
+        missing_lists: "{{ lists_p | rejectattr('address', 'in', lists_s | map(attribute='address') | list) | list }}"
+
+    - name: Show the blocklists that will be added
+      ansible.builtin.debug:
+        msg: "{{ missing_lists | map(attribute='address') | list }}"
+
     - name: Add blocklists that are missing on the secondary
       ansible.builtin.uri:
         url: "{{ pihole_secondary }}/api/lists?type={{ item.type | default('block', true) }}"
@@ -132,13 +140,12 @@
           enabled: "{{ item.enabled | default(true, true) }}"
           groups: "{{ item.groups | default([0], true) }}"
         status_code: [200, 201]
-      loop: "{{ lists_p }}"
+      loop: "{{ missing_lists }}"
       loop_control:
         label: "{{ item.address }}"
-      register: added
+      changed_when: true
       when:
         - not ansible_check_mode
-        - item.address not in (lists_s | map(attribute='address') | list)
 
     - name: Rebuild gravity on the secondary when lists were added
       ansible.builtin.uri:
@@ -149,7 +156,7 @@
         status_code: [200, 202]
       when:
         - not ansible_check_mode
-        - added is changed
+        - missing_lists | length > 0
 
     - name: Restart DNS on the secondary when lists were added
       ansible.builtin.uri:
@@ -160,4 +167,4 @@
         status_code: [200, 202]
       when:
         - not ansible_check_mode
-        - added is changed
+        - missing_lists | length > 0
